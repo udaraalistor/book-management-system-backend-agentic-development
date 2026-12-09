@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -66,7 +68,7 @@ class BookServiceImplTest {
 	@Test
 	void createSavesTheBookAndReturnsItWithItsId() {
 		when(bookRepository.existsByIsbn(CLEAN_CODE_ISBN)).thenReturn(false);
-		when(bookRepository.save(any(Book.class))).thenAnswer(invocation -> {
+		when(bookRepository.saveAndFlush(any(Book.class))).thenAnswer(invocation -> {
 			Book saved = invocation.getArgument(0);
 			ReflectionTestUtils.setField(saved, "id", 1L);
 			return saved;
@@ -86,7 +88,29 @@ class BookServiceImplTest {
 		assertThatThrownBy(() -> bookService.create(request("Another title", CLEAN_CODE_ISBN)))
 			.isInstanceOf(DuplicateIsbnException.class)
 			.hasMessage("A book with ISBN 9780132350884 already exists");
-		verify(bookRepository, never()).save(any());
+		verify(bookRepository, never()).saveAndFlush(any());
+	}
+
+	@Test
+	void createTurnsARaceOnTheUniqueIsbnIndexIntoADuplicate() {
+		when(bookRepository.existsByIsbn(CLEAN_CODE_ISBN)).thenReturn(false);
+		when(bookRepository.saveAndFlush(any(Book.class))).thenThrow(new DataIntegrityViolationException(
+				"could not execute statement", new SQLIntegrityConstraintViolationException(
+						"Duplicate entry '9780132350884' for key 'books.uk_books_isbn'")));
+
+		assertThatThrownBy(() -> bookService.create(request("Clean Code", CLEAN_CODE_ISBN)))
+			.isInstanceOf(DuplicateIsbnException.class)
+			.hasMessage("A book with ISBN 9780132350884 already exists");
+	}
+
+	@Test
+	void createLetsOtherIntegrityErrorsThrough() {
+		when(bookRepository.existsByIsbn(CLEAN_CODE_ISBN)).thenReturn(false);
+		DataIntegrityViolationException other = new DataIntegrityViolationException("could not execute statement",
+				new SQLIntegrityConstraintViolationException("Column 'title' cannot be null"));
+		when(bookRepository.saveAndFlush(any(Book.class))).thenThrow(other);
+
+		assertThatThrownBy(() -> bookService.create(request("Clean Code", CLEAN_CODE_ISBN))).isSameAs(other);
 	}
 
 	@Test
@@ -94,7 +118,7 @@ class BookServiceImplTest {
 		Book existing = book(1L, "Clean Code", CLEAN_CODE_ISBN);
 		when(bookRepository.findById(1L)).thenReturn(Optional.of(existing));
 		when(bookRepository.existsByIsbnAndIdNot(DUNE_ISBN, 1L)).thenReturn(false);
-		when(bookRepository.save(existing)).thenReturn(existing);
+		when(bookRepository.saveAndFlush(existing)).thenReturn(existing);
 
 		BookResponse updated = bookService.update(1L,
 				new BookRequest("Dune", "Desert planet.", "Frank Herbert", DUNE_ISBN, new BigDecimal("12.5")));
@@ -108,7 +132,7 @@ class BookServiceImplTest {
 		Book existing = book(1L, "Clean Code", CLEAN_CODE_ISBN);
 		when(bookRepository.findById(1L)).thenReturn(Optional.of(existing));
 		when(bookRepository.existsByIsbnAndIdNot(CLEAN_CODE_ISBN, 1L)).thenReturn(false);
-		when(bookRepository.save(existing)).thenReturn(existing);
+		when(bookRepository.saveAndFlush(existing)).thenReturn(existing);
 
 		BookResponse updated = bookService.update(1L, request("Clean Code, 2nd printing", CLEAN_CODE_ISBN));
 
@@ -123,7 +147,7 @@ class BookServiceImplTest {
 		assertThatThrownBy(() -> bookService.update(42L, request("Dune", DUNE_ISBN)))
 			.isInstanceOf(BookNotFoundException.class)
 			.hasMessage("Book with id 42 not found");
-		verify(bookRepository, never()).save(any());
+		verify(bookRepository, never()).saveAndFlush(any());
 	}
 
 	@Test
@@ -135,7 +159,7 @@ class BookServiceImplTest {
 		assertThatThrownBy(() -> bookService.update(1L, request("Clean Code", DUNE_ISBN)))
 			.isInstanceOf(DuplicateIsbnException.class);
 		assertThat(existing.getIsbn()).isEqualTo(CLEAN_CODE_ISBN);
-		verify(bookRepository, never()).save(any());
+		verify(bookRepository, never()).saveAndFlush(any());
 	}
 
 	@Test

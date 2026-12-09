@@ -1,7 +1,9 @@
 package com.lolctech.book_manager_ai.service.impl;
 
 import java.util.List;
+import java.util.Locale;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,8 +41,7 @@ public class BookServiceImpl implements BookService {
 		if (bookRepository.existsByIsbn(request.isbn())) {
 			throw new DuplicateIsbnException(request.isbn());
 		}
-		Book saved = bookRepository.save(bookMapper.toEntity(request));
-		return bookMapper.toResponse(saved);
+		return bookMapper.toResponse(saveAndFlush(bookMapper.toEntity(request)));
 	}
 
 	@Override
@@ -52,7 +53,7 @@ public class BookServiceImpl implements BookService {
 			throw new DuplicateIsbnException(request.isbn());
 		}
 		bookMapper.updateEntity(book, request);
-		return bookMapper.toResponse(bookRepository.save(book));
+		return bookMapper.toResponse(saveAndFlush(book));
 	}
 
 	@Override
@@ -63,6 +64,28 @@ public class BookServiceImpl implements BookService {
 			throw new BookNotFoundException(id);
 		}
 		bookRepository.deleteById(id);
+	}
+
+	/**
+	 * Saves and flushes, so the SQL runs here rather than at commit. If two requests race past
+	 * the duplicate check, the unique index on {@code isbn} rejects the second one, which then
+	 * gets the same {@link DuplicateIsbnException} as any other duplicate.
+	 */
+	private Book saveAndFlush(Book book) {
+		try {
+			return bookRepository.saveAndFlush(book);
+		}
+		catch (DataIntegrityViolationException ex) {
+			if (violatesUniqueIsbn(ex)) {
+				throw new DuplicateIsbnException(book.getIsbn());
+			}
+			throw ex;
+		}
+	}
+
+	private static boolean violatesUniqueIsbn(DataIntegrityViolationException ex) {
+		String message = ex.getMostSpecificCause().getMessage();
+		return message != null && message.toLowerCase(Locale.ROOT).contains(Book.ISBN_UNIQUE_CONSTRAINT);
 	}
 
 }
